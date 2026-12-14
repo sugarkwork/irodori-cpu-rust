@@ -1,0 +1,126 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "gguf.h"
+
+namespace irodori {
+
+/**
+ * What the matrix products of the DiT and the codec multiply, chosen once for a run (--precision); the text, caption
+ * and speaker encoders and the duration predictor, a few percent of the time, always run f32. f32: the file's weights
+ * as they are (F16 kept half, F32 the codec's), every product summed in float32. bf16: weights and each product's input
+ * rounded to BF16, their products summed in float32. int8: weights and each product's input as int8 with a float32
+ * scale for each row (an output channel of a tap, a frame of the input), each row's products summed as integers and
+ * converted once; a Q8_0 file's blocks are read as values and rounded so. The attention, norms and activations stay
+ * float32.
+ */
+enum class Precision { F32, BF16, Int8 };
+
+const char * precision_name(Precision p);
+Precision parse_precision(const std::string & name);
+
+enum class Format { F32, F16, BF16, Int8 };
+
+/** The format the weight of a file's `type` is packed in at precision `p`; f32 keeps a Q8_0 weight in half precision. */
+Format format_for(Precision p, DType type, const std::string & name);
+
+/**
+ * A weight as the file holds it (F32, F16 or Q8_0), ne = [in, out, k], so that tap j is a row-major [out, in] matrix,
+ * as a convolution's weight is stored; a linear layer's has k = 1.
+ */
+struct Source {
+    DType type;
+    const void * data;
+    int64_t in, out, k;
+};
+
+struct Packed {
+    Format format = Format::F32;
+    int64_t in = 0, out = 0, k = 0;
+    const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
+    std::vector<uint8_t> store;
+    std::vector<float> scales;    // int8: a scale per output channel and tap
+    std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such row's values
+};
+
+/** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */
+struct Snake {
+    const float * alpha;
+    const float * inv_alpha;
+};
+
+/** The codec's residual unit: x += conv2(snake2(conv1(snake1(x)))), conv2 a linear layer back to x's channels. */
+struct ResidualUnit {
+    Snake snake1;
+    const Packed * conv1;
+    const float * bias1;
+    int64_t dilation;
+    Snake snake2;
+    const Packed * conv2;
+    const float * bias2;
+};
+
+/*
+ * Activations are time-major: a [T, C] array holds frame t's C channels at x + t * C.
+ */
+struct Kernels {
+    const char * name;
+    Precision precision = Precision::F32;
+
+    void (*pack)(const Source & w, Format format, Packed & p);
+
+    /** y[T, out] = conv1d(x[T, in]) + bias, width k, dilation d, zero padding (k - 1) d / 2 on each side; k = 1 is a linear layer. */
+    void (*conv1d)(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);
+
+    /** y[T * s, out] = the transposed convolution of x[T, in] of width 2s, stride s and padding s / 2, plus bias. */
+    void (*conv_transpose)(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y);
+
+    /** y[T, C] = x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel; y may be x. */
+    void (*snake)(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
+
+    /**
+     * conv1d and conv_transpose of the snake of x. Where a product multiplies float32, the snake is written to work
+     * [T, in] first, which may be x itself; where it rounds its input, the snake is taken as it rounds, and work and x
+     * are left as they are.
+     */
+    void (*snake_conv1d)(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                         int64_t dilation, float * y);
+    void (*snake_conv_transpose)(const float * x, int64_t t, const Snake & s, float * work, const Packed & w,
+                                 const float * bias, int64_t stride, float * y);
+
+    /**
+     * n residual units one after another on x[T, C] in place, with the same values as their snake_conv1d's and sums.
+     * work [T, C] may be taken for each snake1, as snake_conv1d takes it.
+     */
+    void (*residual_units)(float * x, int64_t t, const ResidualUnit * units, int n, float * work);
+
+    /**
+     * y[n_q, heads * head_dim] = softmax(scale q k^T) v for each head, over q[n_q, heads * head_dim] and k and
+     * v[n_kv, heads * head_dim], with no mask.
+     */
+    void (*attention)(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads,
+                      int64_t head_dim, float scale, float * y);
+
+    void (*swiglu)(float * a, const float * b, int64_t n);
+
+    void (*sigmoid_gate)(float * y, const float * g, int64_t n);
+};
+
+const Kernels & plain_kernels();
+
+/**
+ * The fastest set this CPU runs at precision `p`, chosen once; `why` says which and why. A CPU with AVX-512 but without
+ * the instruction the precision needs (AVX512_BF16, AVX512_VNNI) is refused rather than run slower.
+ */
+Kernels select_kernels(Precision p, const char ** why = nullptr);
+
+/** The set the checks run: the plain one when IRODORI_KERNELS=plain, at the precision IRODORI_PRECISION names (f32). */
+Kernels kernels_from_env(const char ** why = nullptr);
+
+void set_threads(int n);
+int threads();
+
+}  // namespace irodori

@@ -1,0 +1,10 @@
+[package]
+name = "irodori-cpu-rust"
+version = "0.3.0"
+edition = "2021"
+license = "Apache-2.0"
+build = "build.rs"
+
+[dependencies]
+serde_json = "=1.0.157"
+base64 = "=0.22.1"
