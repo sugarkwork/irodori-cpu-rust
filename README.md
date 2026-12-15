@@ -61,6 +61,19 @@ Ryzen 7 5800X、Windows 11、4スレッド、MF Q8_0・4ステップ・固定参
 
 検証した日本語の短文・長文では、最適化の有無でPCMが一致しました。RTX 5060 TiではVulkanの温間初PCMが49〜53 ms、追加VRAMは約1.88 GiBでした。起動直後やゲーム描画と同時実行した値ではありません。再現手順と詳細は [BENCHMARK.md](BENCHMARK.md) を参照してください。
 
+### 長めの発話でデコーダーのメモリを節約（CPU INT8）
+
+CPU INT8 デコーダーでは、環境変数 `IRODORI_CODEC_HALO=1` を設定すると、デコーダー後段を時間方向に分割できます。前後に必要な範囲も計算し、重複を捨てるため、区間を単純につないだりクロスフェードを入れたりする処理ではありません。短すぎる入力、INT8 以外、Vulkan は従来どおりです。既定では無効で、モデルや参照音声ファイルの変更は不要です。
+
+```powershell
+$env:IRODORI_CODEC_HALO = '1'
+& $exe worker $model --device cpu --threads 4 --precision int8 --voice-file .\npc.voice.gguf
+```
+
+Windows 11・Ryzen 7 5800X・4 スレッド・MF Q8_0・4 ステップの実測では、6.08〜8.64 秒の音声生成で、ピークのプロセス常駐メモリは約 2,674 MiB から約 2,189 MiB、ウォーム時の先頭 PCM 到着中央値は 7.48 秒から 7.22 秒に減りました（同一バイナリの切替比較、各条件のウォーム測定 3 件）。固定シードの PCM は長文 4 件と時間境界の回帰テスト 6 件すべてで一致しました。メモリと速度は音声の長さや実行環境に依存します。
+
+互換性の確認は `python .\verify_halo.py $exe $model .\npc.voice.gguf` で再現できます。詳しい移植元は [THIRD_PARTY.md](THIRD_PARTY.md) を参照してください。
+
 ## ライセンスと謝辞
 
 本リポジトリのコードは [Apache License 2.0](LICENSE)。上流コードのライセンスと改変箇所、依存ライブラリの表記は [THIRD_PARTY.md](THIRD_PARTY.md) にまとめています。**モデル・参照音声・バイナリは同梱していません。** 各モデルの配布条件と参照音声の利用許諾を別途確認してください。

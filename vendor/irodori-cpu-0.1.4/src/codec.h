@@ -43,7 +43,8 @@ private:
     const Gguf & m_;
     const Kernels & k_;
     int latent_dim_, hop_, sample_rate_, reach_ = 0;
-    std::vector<int64_t> rates_;
+    std::vector<int64_t> rates_, halo_in_;
+    size_t split_block_ = 0;
     std::map<std::string, Conv> convs_;
     mutable std::unique_ptr<float[]> buffers_[2];  // decode's, [kept_] each
     mutable int64_t kept_ = 0;
