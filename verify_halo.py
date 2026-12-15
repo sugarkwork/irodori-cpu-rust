@@ -10,7 +10,7 @@ cases=[(x,t) for x,t in [(.8,text),(1.24,text),(1.28,text),(1.32,text),(2.75,f'<
 def render(halo):
     e=dict(os.environ, IRODORI_CODEC_PROFILE='1')
     e.pop('IRODORI_CODEC_HALO',None)
-    if halo: e['IRODORI_CODEC_HALO']='1'
+    if halo is not None: e['IRODORI_CODEC_HALO']=halo
     requests=[dict(type='synthesize',id=str(i),text=t,seconds=s,language='ja',seed=314159,steps=4,voice='fixed') for i,(s,t) in enumerate(cases)]
     r=subprocess.run([str(a.exe.resolve()),'worker',str(a.model.resolve()),'--threads','4','--precision','int8','--voice-file',str(a.voice.resolve())],input=''.join(json.dumps(x)+'\n' for x in requests).encode(),capture_output=True,env=e,timeout=240,check=True)
     events=[json.loads(x) for x in r.stdout.splitlines()]
@@ -24,9 +24,10 @@ def render(halo):
         assert len(data)==2*own[-1]['samples'] and data.strip(b'\0')
         hashes.append(dict(seconds=req['seconds'],samples=len(data)//2,sha256=hashlib.sha256(data).hexdigest()))
     details=r.stderr.decode(errors='replace')
-    assert ('stage=suffix_halo' in details)==halo
+    assert details.count('stage=suffix_halo') == (0 if halo == '0' else 4)
     return hashes,details.count('stage=suffix_halo')
-base,_=render(False)
-candidate,paths=render(True)
-assert base==candidate,(base,candidate)
-print(json.dumps(dict(pcm_exact=len(base),halo_path_hits=paths,outputs=base),indent=2))
+base,_=render("0")
+explicit,explicit_paths=render("1")
+default,default_paths=render(None)
+assert base==explicit==default,(base,explicit,default)
+print(json.dumps(dict(pcm_exact=len(base),explicit_halo_path_hits=explicit_paths,default_halo_path_hits=default_paths,outputs=base),indent=2))

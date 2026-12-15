@@ -120,7 +120,15 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
     const Conv & conv_in = conv("codec.dec.conv_in");
     const char * halo = std::getenv("IRODORI_CODEC_HALO");
-    const bool use_halo = halo && std::strcmp(halo, "1") == 0 && k_.precision == Precision::Int8;
+    // Auto-enable only the Windows x64, four-worker configuration measured against the old path.
+    // Unrecognized explicit values fail closed; "1" retains the original wider opt-in behavior.
+#if defined(_WIN32) && defined(_M_X64)
+    const bool halo_default = threads() == 4;
+#else
+    const bool halo_default = false;
+#endif
+    const bool use_halo = k_.precision == Precision::Int8 &&
+                          (halo ? std::strcmp(halo, "1") == 0 : halo_default);
     const size_t prefix_blocks = (use_halo && !stage && t >= 32 && split_block_ < rates_.size())
                                  ? split_block_ : rates_.size();
     int64_t most = t * std::max(in_proj.out, conv_in.out);
